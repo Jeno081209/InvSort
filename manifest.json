@@ -1,0 +1,17 @@
+{
+  "type": "preload-native",
+  "name": "InvSort",
+  "author": "Jeno081209",
+  "description": "一键整理主背包+箱子：服务器免拖动合并；背包/箱子/熔炉等容器界面均可整理；无快捷栏/预览/拖动捕获",
+  "version": "12.0.0-clean",
+  "entry": "libinvsort.so",
+  "minecraft_versions": [
+    "1.26.66.*",
+    "26.66.*"
+  ],
+  "overwrite_files": [
+    "icon.png",
+    "config/rules.default.json"
+  ],
+  "overwrite_folders": []
+}
