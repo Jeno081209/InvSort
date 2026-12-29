@@ -8,6 +8,7 @@
 #include <string>
 #include <pladdr.hpp>
 
+#include "GameLayout.hpp"
 #include "Mem.hpp"
 #include "Sig.hpp"
 #include "../core/Log.hpp"
@@ -18,13 +19,9 @@ namespace {
 constexpr std::size_t kStackSize = 0x98;
 constexpr std::size_t kStackCount = 0x22;
 
-constexpr std::size_t kPlayerInventory = 0x590;
 constexpr std::size_t kInventoryContainer = 0xB8;
 constexpr std::size_t kContainerItems = 0x140;
 constexpr std::size_t kContainerSetItem = 13;
-
-constexpr std::size_t kPlayerPendingTransaction = 0x9E0;
-constexpr std::size_t kPlayerNetManager = 0xA20;
 constexpr std::size_t kNetOpenRequest = 0x60;
 constexpr std::size_t kNetLegacyRequestId = 0x50;
 constexpr std::size_t kNetEnabledSlot = 2;
@@ -66,7 +63,7 @@ void *vtableEntry(void *object, std::size_t slot) {
 
 void *inventoryContainer(void *player) {
     std::uintptr_t proxy = 0, container = 0;
-    if (!readAt(untag(reinterpret_cast<std::uintptr_t>(player)) + kPlayerInventory, proxy)) return nullptr;
+    if (!readAt(untag(reinterpret_cast<std::uintptr_t>(player)) + layout().playerInventory, proxy)) return nullptr;
     if (!readAt(untag(proxy) + kInventoryContainer, container)) return nullptr;
     return reinterpret_cast<void *>(untag(container));
 }
@@ -90,14 +87,14 @@ void closeGuard(Guard &guard) {
 
 bool openLegacy(void *player, Guard &guard) {
     std::uintptr_t net = 0;
-    if (!readAt(untag(reinterpret_cast<std::uintptr_t>(player)) + kPlayerNetManager, net)) return false;
+    if (!readAt(untag(reinterpret_cast<std::uintptr_t>(player)) + layout().playerNetManager, net)) return false;
     net = untag(net);
     if (!net) return false;
     auto enabled = reinterpret_cast<NetQueryFn>(vtableEntry(reinterpret_cast<void *>(net), kNetEnabledSlot));
     if (!enabled || !enabled(reinterpret_cast<void *>(net))) return false;
 
     std::uintptr_t pending = 0, openReq = 0;
-    readAt(untag(reinterpret_cast<std::uintptr_t>(player)) + kPlayerPendingTransaction, pending);
+    readAt(untag(reinterpret_cast<std::uintptr_t>(player)) + layout().playerPendingTransaction, pending);
     readAt(net + kNetOpenRequest, openReq);
     if (pending || openReq) return false;
 
@@ -114,7 +111,7 @@ bool openLegacy(void *player, Guard &guard) {
 
 bool flush(void *player) {
     std::uintptr_t pending = 0;
-    if (readAt(untag(reinterpret_cast<std::uintptr_t>(player)) + kPlayerPendingTransaction, pending) && pending) {
+    if (readAt(untag(reinterpret_cast<std::uintptr_t>(player)) + layout().playerPendingTransaction, pending) && pending) {
         if (g_update) g_update(player);
     }
     return true;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# InvSort v10 构建（工作区布局：<_WS>/_work/invsort-v10）
+# InvSort 12.2.0 构建（26.62 / 26.66 / 26.70；工作区布局：<_WS>/_work/invsort-10.8.1-fresh）
 # 用法: bash build.sh [--package]
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,8 +47,8 @@ LDFLAGS=(
 
 mkdir -p "$OUT" "$DIST"
 rm -f "$OUT"/*.o
-echo "==> 校验事务签名（26.66 / 26.62）"
-for v in 26.66 26.62; do
+echo "==> 校验事务签名（26.66 / 26.62 / 26.70）"
+for v in 26.66 26.62 26.70; do
     [[ -f "$WS/lib/$v/libminecraftpe.so" ]] || continue
     ( cd "$ROOT" && python3 tools/verify_sigs.py "$WS/lib/$v/libminecraftpe.so" )
 done

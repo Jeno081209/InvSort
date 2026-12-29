@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "GameLayout.hpp"
 #include "Mem.hpp"
 #include "Sorter.hpp"
 #include "Probe.hpp"
@@ -32,19 +33,8 @@ constexpr std::size_t kViewBytes = 0x200;
 constexpr std::size_t kStackBytes = 0x98;
 constexpr std::size_t kStackCount = 0x22;
 
-constexpr std::uintptr_t kMoveDriverRva = 0x1012D448;
-constexpr std::uintptr_t kChestModelVtableRva = 0x13D34E28;
-constexpr std::uintptr_t kChestManagerVtableRva = 0x137E9A90;
-// 背包界面（26.66）= CraftingContainerManagerController/Model，不是 Hud：
-// Hud 只管 HUD 快捷栏，注册表里只有 hotbar_items。
-constexpr std::uintptr_t kCraftControllerVtableRva = 0x13D35910;
-constexpr std::uintptr_t kCraftModelVtableRva = 0x13D35EC8;
-// 26.66：CraftingContainerManagerController 构造函数（3 个调用点，均为 make_shared/工厂）。
-// 背包界面每次打开都会新建；钩子只记录 this，不拦不改。
-constexpr std::uintptr_t kCraftCtorRva = 0x10141E00;
-constexpr std::uintptr_t kRegistryLookupRva = 0x9107ED4;
-// 所有容器控制器的基类构造：this+0x18 = 模型 shared_ptr。钩它记录控制器，免扫堆。
-constexpr std::uintptr_t kControllerBaseCtorRva = 0x1012A1A0;
+// 构建相关的地址与偏移全部在 GameLayout.hpp（26.62/26.66 旧布局 / 26.70 新布局）。
+// 26.70 是 RTTI 剥离构建：类名不可用，控制器识别改成 vtable 地址 + 字段自证。
 
 using MoveFn = std::uint32_t (*)(void *, std::uintptr_t, void *, void *, void *, std::uintptr_t,
                                  std::uintptr_t, std::uintptr_t);
@@ -54,6 +44,7 @@ struct Entry {
     int count{0};
     std::uintptr_t item{0};
     std::uintptr_t nbt{0};
+    std::uintptr_t block{0};   // ItemStack+0x18 的 Block*，非 0 即方块物品（26.70 无 RTTI 时的分类依据）
     std::string name;
     std::string variant;
     int cat{-1};
@@ -144,7 +135,7 @@ std::uintptr_t itemAt(std::uintptr_t items, int slot);
 bool screenLiveFor(std::uintptr_t manager) {
     if (!g_lastPlayer || !manager) return false;
     std::uintptr_t cur = 0;
-    if (!readU64(untag(reinterpret_cast<std::uintptr_t>(g_lastPlayer)) + 0x578, cur)) return false;
+    if (!readU64(untag(reinterpret_cast<std::uintptr_t>(g_lastPlayer)) + layout().playerOpenContainerModel, cur)) return false;
     return untag(cur) == manager;
 }
 
@@ -175,7 +166,7 @@ bool resolveFromController(void *controller, std::uintptr_t &manager, std::uintp
     std::memcpy(ref + 1, name, n);
 
     using LookupFn = void *(*)(void *, const void *);
-    auto lookup = reinterpret_cast<LookupFn>(base + kRegistryLookupRva);
+    auto lookup = reinterpret_cast<LookupFn>(base + layout().registryLookupRva);
     void *entry = lookup(reinterpret_cast<void *>(untag(reinterpret_cast<std::uintptr_t>(controller)) + 0x28), ref);
     if (!entry) { why = "lookup miss"; return false; }
 
@@ -183,7 +174,7 @@ bool resolveFromController(void *controller, std::uintptr_t &manager, std::uintp
     if (!readU64(untag(reinterpret_cast<std::uintptr_t>(controller)) + 0xA0, mgr)) { why = "no manager"; return false; }
     mgr = untag(mgr);
     std::uintptr_t mvt = 0;
-    if (!readU64(mgr, mvt) || untag(mvt) != base + kChestManagerVtableRva) { why = "unexpected manager"; return false; }
+    if (!readU64(mgr, mvt) || untag(mvt) != base + layout().chestManagerVtableRva) { why = "unexpected manager"; return false; }
 
     std::uintptr_t cc = 0, m = 0;
     if (!readU64(untag(reinterpret_cast<std::uintptr_t>(entry)) + 0x28, cc)) { why = "no cc"; return false; }
@@ -191,7 +182,7 @@ bool resolveFromController(void *controller, std::uintptr_t &manager, std::uintp
     if (!readU64(cc + 0x8, m)) { why = "no model"; return false; }
     m = untag(m);
     std::uintptr_t vt = 0;
-    if (!readU64(m, vt) || untag(vt) != base + kChestModelVtableRva) {
+    if (!readU64(m, vt) || untag(vt) != base + layout().chestModelVtableRva) {
         why = "unexpected model";
         return false;
     }
@@ -312,9 +303,10 @@ bool readChestEntries(std::uintptr_t items, int slots, std::vector<Entry> &entri
         std::byte buf[kStackBytes] = {};
         if (!safeRead(items + static_cast<std::uintptr_t>(i) * kStackBytes, buf, kStackBytes)) continue;
         const int count = static_cast<int>(static_cast<unsigned char>(buf[kStackCount]));
-        std::uintptr_t block = 0, nbt = 0;
+        std::uintptr_t block = 0, nbt = 0, blockPtr = 0;
         std::memcpy(&block, buf + 0x08, 8);
         std::memcpy(&nbt, buf + 0x10, 8);
+        std::memcpy(&blockPtr, buf + 0x18, 8);
         if (count <= 0 || !block) continue;
         std::uintptr_t item = 0;
         if (!readU64(untag(block), item)) continue;
@@ -325,6 +317,7 @@ bool readChestEntries(std::uintptr_t items, int slots, std::vector<Entry> &entri
         e.count = count;
         e.item = item;
         e.nbt = untag(nbt);
+        e.block = untag(blockPtr);
         e.name = itemNameOf(reinterpret_cast<void *>(item));
         e.variant = stackDisplayName(buf);
         if (e.variant.empty()) e.variant = e.name;
@@ -344,7 +337,7 @@ bool readChestEntries(std::uintptr_t items, int slots, std::vector<Entry> &entri
         e.total = v.second;
         e.material = invsort::materialRank(e.name);
         e.armorSlot = invsort::armorSlotRank(e.name);
-        e.gameClass = itemClassRank(reinterpret_cast<const void *>(e.item), e.name);
+        e.gameClass = itemClassRank(reinterpret_cast<const void *>(e.item), e.name, e.block);
     }
     return true;
 }
@@ -395,7 +388,7 @@ bool chestEntryLess(const Entry &a, const Entry &b) {
 std::uintptr_t currentOpenManagerVtable() {
     if (!g_lastPlayer) return 0;
     std::uintptr_t mgr = 0;
-    if (!readU64(untag(reinterpret_cast<std::uintptr_t>(g_lastPlayer)) + 0x578, mgr)) return 0;
+    if (!readU64(untag(reinterpret_cast<std::uintptr_t>(g_lastPlayer)) + layout().playerOpenContainerModel, mgr)) return 0;
     mgr = untag(mgr);
     if (!mgr) return 0;
     std::uintptr_t vt = 0;
@@ -407,7 +400,7 @@ void startSort() {
     if (!sorterReady()) { log().line("[chest] rules not ready"); return; }
     const std::uintptr_t base = moduleBase();
     const std::uintptr_t openVt = currentOpenManagerVtable();
-    if (openVt != base + kChestManagerVtableRva) {
+    if (openVt != base + layout().chestManagerVtableRva) {
         log().line("[chest] sort ignored: open container is not a chest/storage (manager vt=0x%zx)",
                    static_cast<std::size_t>(openVt));
         return;
@@ -832,20 +825,27 @@ std::uintptr_t findChestController() {
     if (!base) return 0;
     auto isLive = [&](std::uintptr_t addr) -> bool {
         if (!addr) return false;
-        if (rttiNameOf(reinterpret_cast<void *>(addr)).find("ChestContainerManagerController") ==
-            std::string::npos) {
+        std::uint64_t vptr = 0;
+        if (!readU64(addr, vptr) || untag(vptr) != base + layout().chestControllerVtableRva) {
             return false;
         }
         std::uintptr_t mgr = 0, cur = 0;
         if (!readU64(addr + 0xA0, mgr)) return false;
-        if (!g_lastPlayer || !readU64(untag(reinterpret_cast<std::uintptr_t>(g_lastPlayer)) + 0x578, cur)) {
+        if (!g_lastPlayer || !readU64(untag(reinterpret_cast<std::uintptr_t>(g_lastPlayer)) + layout().playerOpenContainerModel, cur)) {
             return false;
         }
         return untag(mgr) == untag(cur);
     };
     if (g_cachedChestController && isLive(g_cachedChestController)) return g_cachedChestController;
+    // 26.70 没有 RTTI 类名：按 vtable + (+0xA0 == 当前打开的模型) 直接定位。
+    std::uintptr_t curModel = 0;
+    if (!g_lastPlayer ||
+        !readU64(untag(reinterpret_cast<std::uintptr_t>(g_lastPlayer)) + layout().playerOpenContainerModel, curModel)) {
+        log().line("[chest] controller scan skipped: no open container model");
+        return 0;
+    }
     const auto t0 = std::chrono::steady_clock::now();
-    const std::uintptr_t addr = findObjectByVtable(base + 0x137EBA60, "ChestContainerManagerController");
+    const std::uintptr_t addr = findObjectByVtableAndField(base + layout().chestControllerVtableRva, 0xA0, untag(curModel));
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - t0)
                         .count();
@@ -908,7 +908,7 @@ void *registryEntry(std::uintptr_t controller, const char *name) {
     ref[0] = static_cast<unsigned char>(n << 1);
     std::memcpy(ref + 1, name, n);
     using LookupFn = void *(*)(void *, const void *);
-    auto lookup = reinterpret_cast<LookupFn>(base + kRegistryLookupRva);
+    auto lookup = reinterpret_cast<LookupFn>(base + layout().registryLookupRva);
     return lookup(reinterpret_cast<void *>(controller + 0x28), ref);
 }
 
@@ -922,11 +922,11 @@ bool inventorySelfAlive(std::uintptr_t ctl) {
 bool craftControllerAlive(std::uintptr_t ctl) {
     const std::uintptr_t base = moduleBase();
     std::uint64_t vptr = 0, model = 0;
-    return base && ctl && readU64(ctl, vptr) && untag(vptr) == base + kCraftControllerVtableRva &&
+    return base && ctl && readU64(ctl, vptr) && untag(vptr) == base + layout().craftControllerVtableRva &&
            readU64(ctl + 0xA0, model) && untag(model) != 0;
 }
 
-// 背包界面 = Crafting 容器管理器：player+0x578 指向它的模型（关界面为 0）。
+// 背包界面 = Crafting 容器管理器：player+OpenContainerModel（26.66 0x578 / 26.70 0x590）指向它的模型（关界面为 0）。
 // 控制器按 vtable 扫堆，再用 +0xA0 == 当前模型 做强存活校验（与箱子同款）。
 // 缓存按模型地址失效，重开界面/换世界都会重新扫。
 // 非背包/箱子容器（熔炉、铁砧等）：模型的控制器类各不相同，通用办法是
@@ -948,9 +948,10 @@ std::uintptr_t findControllerForModel(std::uintptr_t model, std::string &why) {
         if (untag(m) != model) continue;
         vptr = untag(vptr);
         if (vptr <= base || vptr >= base + 0x14000000) continue;
+        // 26.70 没有 RTTI 类名：Hud 控制器用 vtable 排除；基类构造环形表里
+        // 其余都是 ContainerManagerController 派生类。
+        if (vptr == base + layout().hudControllerVtableRva) continue;
         const std::string cls = rttiNameOf(reinterpret_cast<void *>(ctl));
-        if (cls.find("ContainerManagerController") == std::string::npos) continue;
-        if (cls.find("HudContainerManagerController") != std::string::npos) continue;
         if (!registryEntry(ctl, "inventory_items")) {
             log().line("[inv] ring ctl=0x%zx cls=%s has no inventory_items", static_cast<std::size_t>(ctl),
                        cls.c_str());
@@ -971,7 +972,7 @@ std::uintptr_t findInventoryController(void *player, std::uintptr_t &model, std:
     const std::uintptr_t base = moduleBase();
     if (!base) { why = "no module base"; return 0; }
     std::uintptr_t open = 0;
-    if (!player || !readU64(untag(reinterpret_cast<std::uintptr_t>(player)) + 0x578, open)) {
+    if (!player || !readU64(untag(reinterpret_cast<std::uintptr_t>(player)) + layout().playerOpenContainerModel, open)) {
         why = "no open container model";
         return 0;
     }
@@ -980,7 +981,7 @@ std::uintptr_t findInventoryController(void *player, std::uintptr_t &model, std:
     std::uint64_t ovt = 0;
     if (!readU64(open, ovt)) { why = "open model unreadable"; return 0; }
     const std::uintptr_t vt = untag(ovt);
-    if (vt == base + kChestManagerVtableRva) {
+    if (vt == base + layout().chestManagerVtableRva) {
         // 箱子界面里背包格也可见：箱子控制器的注册表同样有 inventory_items，
         // 直接拿它当 self，不必单独开物品栏。
         const std::uintptr_t ctl = findChestController();
@@ -992,7 +993,7 @@ std::uintptr_t findInventoryController(void *player, std::uintptr_t &model, std:
         model = open;
         return ctl;
     }
-    if (vt != base + kCraftModelVtableRva) {
+    if (vt != base + layout().craftModelVtableRva) {
         model = open;
         // 非背包界面（熔炉/铁砧等）：通用反查带 inventory_items 的控制器。
         return findControllerForModel(open, why);
@@ -1016,19 +1017,16 @@ std::uintptr_t findInventoryController(void *player, std::uintptr_t &model, std:
         g_cachedCraftController = 0;
     }
     const auto t0 = std::chrono::steady_clock::now();
-    auto hits = findQwordInHeap(base + kCraftControllerVtableRva, 8);
+    auto hits = findQwordInHeap(base + layout().craftControllerVtableRva, 8);
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - t0)
                         .count();
     log().line("[inv] controller scan %.0f ms hits=%zu", static_cast<double>(ms), hits.size());
     for (auto addr : hits) {
         std::uint64_t vptr = 0, m = 0;
-        if (!readU64(addr, vptr) || untag(vptr) != base + kCraftControllerVtableRva) continue;
+        if (!readU64(addr, vptr) || untag(vptr) != base + layout().craftControllerVtableRva) continue;
         if (!readU64(addr + 0xA0, m) || untag(m) != model) continue;
-        if (rttiNameOf(reinterpret_cast<void *>(addr)).find("CraftingContainerManagerController") ==
-            std::string::npos) {
-            continue;
-        }
+        // 26.70 无 RTTI：vtable 与 +0xA0 模型双证已足够（构造钩子未命中时才走这里）。
         g_cachedCraftController = addr;
         return addr;
     }
@@ -1149,7 +1147,7 @@ void controllerCtorDetour(void *self, const void *modelPair) {
 bool installControllerCtorHook() {
     const std::uintptr_t base = moduleBase();
     if (!base) { log().line("[inv] no module base, controller ctor hook skipped"); return false; }
-    const std::uintptr_t addr = base + kControllerBaseCtorRva;
+    const std::uintptr_t addr = base + layout().controllerBaseCtorRva;
     const unsigned char expect[16] = {0xfd, 0x7b, 0xbd, 0xa9, 0xf6, 0x57, 0x01, 0xa9,
                                       0xf4, 0x4f, 0x02, 0xa9, 0xfd, 0x03, 0x00, 0x91};
     if (!pladdr::readable(reinterpret_cast<const void *>(addr), sizeof(expect))) {
@@ -1170,7 +1168,7 @@ bool installControllerCtorHook() {
 bool installMoveDriver() {
     const std::uintptr_t base = moduleBase();
     if (!base) { log().line("[move] no module base"); return false; }
-    const std::uintptr_t addr = base + kMoveDriverRva;
+    const std::uintptr_t addr = base + layout().moveDriverRva;
     const unsigned char expect[16] = {0xfd, 0x7b, 0xba, 0xa9, 0xfc, 0x6f, 0x01, 0xa9,
                                       0xfa, 0x67, 0x02, 0xa9, 0xf8, 0x5f, 0x03, 0xa9};
     if (!pladdr::readable(reinterpret_cast<const void *>(addr), sizeof(expect))) {
@@ -1206,15 +1204,20 @@ void craftCtorDetour(void *self, const void *model) {
 bool installCraftControllerHook() {
     const std::uintptr_t base = moduleBase();
     if (!base) { log().line("[inv] no module base, craft ctor hook skipped"); return false; }
-    g_craftVtable = base + kCraftControllerVtableRva;
-    const std::uintptr_t addr = base + kCraftCtorRva;
-    const unsigned char expect[20] = {0xff, 0xc3, 0x05, 0xd1, 0xfd, 0x7b, 0x11, 0xa9, 0xfc, 0x6f,
-                                      0x12, 0xa9, 0xfa, 0x67, 0x13, 0xa9, 0xf8, 0x5f, 0x14, 0xa9};
-    if (!pladdr::readable(reinterpret_cast<const void *>(addr), sizeof(expect))) {
+    g_craftVtable = base + layout().craftControllerVtableRva;
+    const std::uintptr_t addr = base + layout().craftCtorRva;
+    // 26.66：sub sp,#0x170 / stp x29,x30,[sp,#0x110] / ...；26.70 栈帧小 0x10，
+    // 保存寄存器的 imm 全部减 8（0x110→0x100 等）。两个构建各自校验自己的函数头。
+    static const unsigned char kExpectLegacy[20] = {0xff, 0xc3, 0x05, 0xd1, 0xfd, 0x7b, 0x11, 0xa9, 0xfc, 0x6f,
+                                                    0x12, 0xa9, 0xfa, 0x67, 0x13, 0xa9, 0xf8, 0x5f, 0x14, 0xa9};
+    static const unsigned char kExpect2670[20] = {0xff, 0x83, 0x05, 0xd1, 0xfd, 0x7b, 0x10, 0xa9, 0xfc, 0x6f,
+                                                  0x11, 0xa9, 0xfa, 0x67, 0x12, 0xa9, 0xf8, 0x5f, 0x13, 0xa9};
+    const unsigned char *expect = sig::isBuild2670() ? kExpect2670 : kExpectLegacy;
+    if (!pladdr::readable(reinterpret_cast<const void *>(addr), 20)) {
         log().line("[inv] craft ctor unreadable at 0x%zx", static_cast<std::size_t>(addr));
         return false;
     }
-    if (std::memcmp(reinterpret_cast<const void *>(addr), expect, sizeof(expect)) != 0) {
+    if (std::memcmp(reinterpret_cast<const void *>(addr), expect, 20) != 0) {
         log().line("[inv] craft ctor byte mismatch at 0x%zx", static_cast<std::size_t>(addr));
         return false;
     }
@@ -1273,7 +1276,7 @@ bool openModelVtable(std::uintptr_t &mgr, std::uintptr_t &vt) {
     void *p = currentPlayer();
     if (!p) return false;
     std::uint64_t m = 0;
-    if (!readU64(untag(reinterpret_cast<std::uintptr_t>(p)) + 0x578, m)) return false;
+    if (!readU64(untag(reinterpret_cast<std::uintptr_t>(p)) + layout().playerOpenContainerModel, m)) return false;
     mgr = untag(m);
     if (!mgr) return false;
     std::uint64_t v = 0;
@@ -1292,7 +1295,7 @@ bool containerScreenOpen() {
 bool inventoryScreenOpen() {
     std::uintptr_t mgr = 0, vt = 0;
     if (!openModelVtable(mgr, vt)) return false;
-    return vt == moduleBase() + kCraftModelVtableRva;
+    return vt == moduleBase() + layout().craftModelVtableRva;
 }
 
 bool inventorySortAvailable() {
@@ -1303,12 +1306,12 @@ int openContainerKind() {
     void *p = currentPlayer();
     if (!p) return 0;
     std::uintptr_t mgr = 0;
-    if (!readU64(untag(reinterpret_cast<std::uintptr_t>(p)) + 0x578, mgr)) return 0;
+    if (!readU64(untag(reinterpret_cast<std::uintptr_t>(p)) + layout().playerOpenContainerModel, mgr)) return 0;
     mgr = untag(mgr);
     if (!mgr) return 0;
     std::uintptr_t vt = 0;
     if (!readU64(mgr, vt)) return 2;
-    return untag(vt) == moduleBase() + kChestManagerVtableRva ? 1 : 2;
+    return untag(vt) == moduleBase() + layout().chestManagerVtableRva ? 1 : 2;
 }
 
 void chestTick(void *player) {

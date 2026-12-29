@@ -2,8 +2,18 @@
 # Copyright (c) 2026 Jeno081209
 
 #!/usr/bin/env python3
-"""verify_sigs.py — 构建前强制校验：src/Sig.cpp 里每一条字节模式必须在目标库中
-恰好命中一次（UNIQUE）。任何一条 MISSING / AMBIGUOUS 都让构建失败。
+"""verify_sigs.py — 构建前强制校验。
+
+src/engine/Sig.cpp 有两张表：
+  · kEntries  —— 26.62 / 26.66 主表（6 条）
+  · kAlt2670  —— 26.70 专用替代表（UpdateTransactions / CopyItemStackBase 2 条）
+
+语义（与运行时 resolveAll 一致，整表切换，不做逐条 fallback）：
+  · 若 26.70 替代表两条都在目标库唯一命中 -> 认定 26.70：
+      替代表两条必须 UNIQUE；主表中被替换的两条不再要求命中；
+      其余主表条目必须 UNIQUE。
+  · 否则 -> 旧构建：
+      主表 6 条必须全部 UNIQUE；替代表必须 0 命中（防止指纹误触发）。
 
 用法: python3 tools/verify_sigs.py <libminecraftpe.so>
 """
@@ -11,16 +21,18 @@ import re
 import sys
 
 
-def parse_patterns(path):
+def parse_tables(path):
     src = open(path, encoding="utf-8").read()
+    alts = []
+    if "kAlt2670{{" in src:
+        head = src.index("kAlt2670{{")
+        tail = src.index("}};", head)
+        for m in re.finditer(r'\{Id::(\w+),\s*((?:"[^"]*"\s*)+)\}', src[head:tail]):
+            alts.append((m.group(1), " ".join(re.findall(r'"([^"]*)"', m.group(2))).split()))
     body = src[src.index("kEntries{{"):]
-    entries = []
-    for m in re.finditer(r'\{Id::(\w+),\s*((?:"[^"]*"\s*)+)\}', body):
-        name = m.group(1)
-        parts = re.findall(r'"([^"]*)"', m.group(2))
-        tokens = " ".join(parts).split()
-        entries.append((name, tokens))
-    return entries
+    entries = [(m.group(1), " ".join(re.findall(r'"([^"]*)"', m.group(2))).split())
+               for m in re.finditer(r'\{Id::(\w+),\s*((?:"[^"]*"\s*)+)\}', body)]
+    return alts, entries
 
 
 def matches(data, tokens):
@@ -52,29 +64,56 @@ def matches(data, tokens):
     return hits
 
 
+def status_of(data, tokens):
+    hits = matches(data, tokens)
+    if len(hits) == 1:
+        return "UNIQUE", hits[0]
+    return ("MISSING" if not hits else "AMBIGUOUS"), (hits[0] if hits else None)
+
+
 def main():
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
     lib = sys.argv[1]
     data = open(lib, "rb").read()
-    import os
-    sig = "src/engine/Sig.cpp" if os.path.exists("src/engine/Sig.cpp") else "src/Sig.cpp"
-    entries = parse_patterns(sig)
+    sig = "src/engine/Sig.cpp"
+    alts, entries = parse_tables(sig)
     if not entries:
-        print("verify_sigs: 没从 src/Sig.cpp 解析出任何模式", file=sys.stderr)
+        print("verify_sigs: 没从 src/engine/Sig.cpp 解析出任何模式", file=sys.stderr)
         return 2
+
+    alt_res = [(name, status_of(data, toks)) for name, toks in alts]
+    is2670 = bool(alt_res) and all(st == "UNIQUE" for _, (st, _) in alt_res)
+    print(f"  build: {'26.70 (alt 指纹命中)' if is2670 else '26.62/26.66 (主表)'}")
+
     bad = 0
-    for name, tokens in entries:
-        hits = matches(data, tokens)
-        status = "UNIQUE" if len(hits) == 1 else ("MISSING" if not hits else "AMBIGUOUS")
-        print(f"  {name:24s} {status:9s} {('0x%x' % hits[0]) if hits else ''}")
-        if status != "UNIQUE":
+    for name, toks in alts:
+        st, addr = status_of(data, toks)
+        if is2670:
+            print(f"  alt_{name:22s} {st:9s} {'0x%x' % addr if addr else ''}")
+            if st != "UNIQUE":
+                bad += 1
+        else:
+            # 旧构建：替代表必须 0 命中，否则指纹会误触发整表切换
+            if st != "MISSING":
+                print(f"  alt_{name:22s} {st:9s} (旧构建上不应命中)")
+                bad += 1
+    alt_names = {name for name, _ in alts}
+    for name, toks in entries:
+        if is2670 and name in alt_names:
+            continue  # 26.70 上由替代表替换，旧模式不解析、不要求命中
+        st, addr = status_of(data, toks)
+        print(f"  {name:26s} {st:9s} {'0x%x' % addr if addr else ''}")
+        if st != "UNIQUE":
             bad += 1
     if bad:
-        print(f"verify_sigs: {bad} 条签名不是唯一命中，拒绝构建", file=sys.stderr)
+        print(f"verify_sigs: {bad} 条签名不满足语义，拒绝构建", file=sys.stderr)
         return 1
-    print(f"verify_sigs: {len(entries)} 条签名全部唯一命中")
+    if is2670:
+        print(f"verify_sigs: 26.70 替代表 {len(alts)} 条 UNIQUE + 主表其余 {len(entries) - len(alts)} 条 UNIQUE")
+    else:
+        print(f"verify_sigs: {len(entries)} 条签名全部唯一命中，替代表 0 命中")
     return 0
 
 

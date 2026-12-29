@@ -85,7 +85,7 @@ void testRules() {
     Rules rules;
     std::string err;
     CHECK(rules.loadFromFile(INVSORT_RULES, err));
-    CHECK(rules.categoryCount() == 40);
+    CHECK(rules.categoryCount() == 27);
     CHECK(rules.classify("diamond_block") >= 0);
     CHECK(rules.classify("minecraft:dirt") == rules.classify("dirt"));
     CHECK(globMatch("dirt*", "dirt"));

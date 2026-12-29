@@ -18,5 +18,6 @@ enum class Id : std::uint8_t {
 
 bool resolveAll(const char *library);
 std::uintptr_t get(Id id);
+bool isBuild2670();
 
 } // namespace invsort::engine::sig

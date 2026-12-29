@@ -13,6 +13,7 @@
 
 #include <pladdr.hpp>
 
+#include "GameLayout.hpp"
 #include "Mem.hpp"
 #include "Writer.hpp"
 #include "Driver.hpp"
@@ -26,7 +27,9 @@ namespace {
 constexpr std::size_t kStackSize = 0x98;
 constexpr std::size_t kStackCount = 0x22;
 constexpr std::size_t kItemDescriptionIdSlot = 5;
-constexpr std::size_t kItemMaxStackSlot = 101;   // ldrb w0,[x0,#0x88]; ret
+// ldrb w0,[x0,#0x88]; ret。26.66 在槽 101；26.70 的 Item 虚表少一个槽，最大堆叠在槽 100
+// （26.66 槽 100 0x107a1118 经 zword 对应 26.70 槽 99；26.70 槽 100 即 ldrb#0x88）。
+std::size_t itemMaxStackSlot() { return sig::isBuild2670() ? 100 : 101; }
 constexpr int kSlots = 36;
 constexpr int kSortStart = 9;    // 主背包第一格（0-8 快捷栏不碰）
 constexpr int kSortCount = 27;
@@ -124,7 +127,7 @@ int maxStackOf(void *item) {
     if (!item) return 0;
     std::uintptr_t vptr = 0, fn = 0;
     if (!readPtr(reinterpret_cast<std::uintptr_t>(item), vptr)) return 0;
-    if (!readPtr(untag(vptr) + kItemMaxStackSlot * 8, fn)) return 0;
+    if (!readPtr(untag(vptr) + itemMaxStackSlot() * 8, fn)) return 0;
     fn = untag(fn);
     const std::uintptr_t base = moduleBase();
     if (base && fn > base && fn < base + 0x14000000) {
@@ -215,7 +218,7 @@ std::vector<Entry> snapshotRange(void *player, std::uintptr_t items, int start, 
         e.total = v.second;
         e.material = invsort::materialRank(e.name);
         e.armorSlot = invsort::armorSlotRank(e.name);
-        e.gameClass = itemClassRank(reinterpret_cast<const void *>(e.item), e.name);
+        e.gameClass = itemClassRank(reinterpret_cast<const void *>(e.item), e.name, e.block);
     }
     return out;
 }

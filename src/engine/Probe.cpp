@@ -10,6 +10,7 @@
 #include <atomic>
 #include <string>
 
+#include "GameLayout.hpp"
 #include "Mem.hpp"
 #include "Chest.hpp"
 #include "Sorter.hpp"
@@ -48,8 +49,17 @@ void tickDetour(void *actor) {
     if (sortBusy()) sortTick(g_player.load(std::memory_order_acquire));
     chestTick(g_player.load(std::memory_order_acquire));
     if (actor && actor != g_player.load(std::memory_order_relaxed)) {
-        const std::string name = rttiNameOf(actor);
-        if (name.find("LocalPlayer") != std::string::npos) {
+        // 26.70 剥离了 RTTI 类名：改按 vtable 地址点判定 LocalPlayer。
+        // 旧构建仍保留 rttiNameOf 兜底（vtable 表也给了旧值，两条都对）。
+        bool isLocal = false;
+        if (const std::uintptr_t base = moduleBase()) {
+            std::uint64_t vptr = 0;
+            if (readU64(reinterpret_cast<std::uintptr_t>(actor), vptr)) {
+                isLocal = untag(vptr) == base + layout().localPlayerVtableRva;
+            }
+        }
+        const std::string name = isLocal ? std::string("LocalPlayer") : rttiNameOf(actor);
+        if (isLocal || name.find("LocalPlayer") != std::string::npos) {
             void *old = g_player.exchange(actor, std::memory_order_acq_rel);
             if (old) {
                 // 切换世界/重进后，旧 LocalPlayer 的 Inventory 指针会失效。

@@ -1,10 +1,11 @@
-# InvSort v12.0.0-clean（26.66）
+# InvSort v12.2.0（26.66 / 26.70）
 
-Minecraft Bedrock 1.26.66 / arm64-v8a 的 LeviLauncher preload-native 整理模组。
+Minecraft Bedrock 1.26.66 / 1.26.70 / arm64-v8a 的 LeviLauncher preload-native 整理模组。
 免标定：直接读写玩家背包与当前打开的容器，不需要拖动标定。
 
-> 上机状态：`11.6.4-ring` 为最后完整验收版（背包/箱子/熔炉界面整理、药水分组、服务器免拖动合并）。
-> `12.0.0-clean` 只删死代码并重写 tick 钩子入口，**未做冒烟测试**；文档功能与两者一致。
+> 上机状态：`11.6.4-ring` 为 26.66 上最后完整验收版（背包/箱子/熔炉界面整理、药水分组、
+> 服务器免拖动合并）。`12.2.0` 新增 26.70 适配（RTTI 剥离构建：按构建选择布局表、
+> 控制器改用 vtable+字段自证），**26.70 尚未真机运行**；26.66 路径行为与 12.0.0 一致。
 
 ## 功能
 
@@ -52,6 +53,33 @@ Minecraft Bedrock 1.26.66 / arm64-v8a 的 LeviLauncher preload-native 整理模�
   （libc++ 短串 + `+0x18` 槽键 = 背包格 - 9），直调移动驱动 `0x1012D448`。
 - 拿不到可用控制器时不退回 legacy，直接拒绝（避免第三方服务器回滚）。
 
+## 26.70 适配（12.2.0）
+
+26.70 是 RTTI 类名被剥离的构建（`ContainerManagerController` 等类名 0 命中），且 Player
+字段整体 +0x18。适配方式：
+
+- **签名整表切换**：`src/engine/Sig.cpp` 增加 26.70 替代表 `kAlt2670`
+  （`UpdateTransactions`、`CopyItemStackBase` 两条；与自动补货 3.13.0 同源，在 26.70 唯一、
+  在 26.62/26.66 上 0 命中）。`resolveAll()` 先用两条 alt 做指纹，全中才整表用 26.70，
+  不做逐条 fallback。
+- **构建布局表** `src/engine/GameLayout.hpp`：`kLayoutLegacy`（26.62/26.66）与 `kLayout2670`
+  （26.70）按 `sig::isBuild2670()` 选择；Player 偏移 0x578→0x590、0x590→0x5A8、
+  0x9E0→0x9F8、0xA20→0xA38。
+- **去 RTTI 的功能判据**：
+  - 背包/箱子控制器：`ChestContainerManagerController` vtable `0x139CFC60`，
+    Crafting 控制器 `0x13E2D9D8`，Hud 控制器 `0x13E2DB10`；容器管理器模型
+    `0x139CDCE8`，LevelContainerModel `0x13E2C778`，Crafting 模型 `0x13E2DF90`。
+  - 箱子控制器扫堆：`findObjectByVtableAndField(vtable, +0xA0 == 当前模型)`，
+    不再用 `rttiNameOf` 过滤。
+  - LocalPlayer 识别：actor 的 `vptr == base + 0x13BA10B8`（NormalTick 槽 25）。
+  - 物品大类：RTTI 为空时用 `ItemStack+0x18` 的 `Block*` 判方块，盔甲/工具/武器/食物
+    走名字兜底。
+  - 最大堆叠：Item vtable 槽 26.66 是 101、26.70 是 100（26.70 Item 虚表少一槽，
+    两者都是 `ldrb w0,[x0,#0x88]; ret`）。
+- 26.70 关键函数：move driver `0xFA487B0`、registry lookup `0x8076544`、
+  基类构造 `0xFA458B0`、Crafting 构造 `0xFA5DF88`、`ItemStackBase::getName` `0xFFEA0B8`、
+  NormalTick `0xA4D327C`（均由 26.70 构造函数写入的 vtable / 函数头字节自证）。
+
 ## i18n
 
 - 跟随启动器/系统语言：`java.util.Locale`，`zh*` → 中文，其它 → 英文；
@@ -66,18 +94,43 @@ Minecraft Bedrock 1.26.66 / arm64-v8a 的 LeviLauncher preload-native 整理模�
 ## 构建 / 测试
 
 ```sh
-bash build.sh --package     # 签名校验 → 编译 → 自检 → levipack
+bash build.sh --package     # 对 26.66 / 26.62 / 26.70 三库验签 → 编译 → 自检 → levipack
 bash tests/run.sh           # 离线规划器测试（无需游戏）
 ```
 
-产物：`dist/libinvsort.so`、`dist/InvSort_<version>.levipack`、`dist/InvSort_<version>_src.zip`。
+产物：`dist/libinvsort.so`、`dist/InvSort_<version>.levipack`。
+发布见 GitHub Releases 与 LeviMC 资源页（见「发布到 LeviMC 资源」）。
 
 ## 已知边界
+- 26.70 只做了静态证据 + 离线校验 + 产物反汇编核对，未做真机运行；首次安装请先在一个
+  存档试「开背包按整理键」，看 `invsort.log` 出现 `[enable] ready` 与
+  `[sort] server merge=1 (screen controller (no drag))`。
+- 26.70 上 `rttiNameOf` 返回空串，日志里的 `cls=` 字段为空，属预期。
+- 26.70 物品大类分类：方块用 `Block*`，其余靠名字兜底；与 26.66 RTTI 分类可能有极少数
+  物品归类差异（默认模式排序用）。
 
 - 服务器合并依赖当前界面控制器的注册表；极端情况下（界面控制器尚未创建/已销毁）会拒绝整理并写日志。
 - 批量步进越高，服务器越容易出现个别移动延迟；末尾校验会触发修复 pass（多走几步，但顺序最终正确）。
 - 只做整栈移动；不拆分已有堆叠（合并超上限时拆成“上限 + 余量”两栈）。
 - 音量键是否送达取决于系统/其它模组；不生效时用菜单录制改键盘键。
+
+## 发布到 LeviMC 资源（lip）
+
+仓库根目录的 `lip.toml` 声明包 ID、版本与安卓客户端变体；推送 `v*` tag 后由 `Build and Release`
+工作流产出 `InvSort_<版本>.levipack`。发布后可用 `lip install github.com/Jeno081209/InvSort` 安装，
+资源页：<https://levimc.org/zh-Hans/mods/github.com/Jeno081209/InvSort/>。
+
+## 26.70 关键事实
+
+- 签名（26.70）：`UpdateTransactions 0xfc05e8c`、`CopyItemStackBase 0xffbc388`、
+  `BeginLegacyRequest 0xf97a0c8`、`AddInventoryAction 0x100763e0`、
+  `CopyItemStack 0xffe483c`；`DestroyInventoryAction` 旧模式会命中 `0xef6c36c`（未被使用）。
+- Player：`Inventory 0x5A8`、`OpenContainerModel 0x590`、`PendingTransaction 0x9F8`、
+  `NetManager 0xA38`；`Inventory+0xB8 → Container+0x140` 与 ItemStack `0x98` 不变。
+- 箱子控制器 vtable `0x139CFC60`；Crafting 控制器 `0x13E2D9D8`；Base `0x13E2D870`。
+- 管理器模型：Chest `0x139CDCE8`、Crafting `0x13E2DF90`；LevelContainerModel `0x13E2C778`
+  （向量仍在 `+0xD8/+0xE0`，步长 0x98）。
+- LocalPlayer vtable `0x13BA10B8`（槽 25 = NormalTick）。
 
 ## 26.66 关键事实
 
@@ -89,8 +142,3 @@ bash tests/run.sh           # 离线规划器测试（无需游戏）
 - 容器控制器基类构造 `0x1012A1A0`：`+0x18/+0x20` = 模型 shared_ptr；`+0x28` = 名字→容器注册表。
 - 显示名：`ItemStackBase::getName()` rva `0x107765C8`（sret std::string）。
 - HUD 控制器 `HudContainerManagerController`（vtable `0x13D35A48`）注册表只有 `hotbar_items`，不能用于背包格。
-
-## GitHub 云端构建
-
-`Build and Release` 工作流使用 Android NDK r28c 在 GitHub Actions 上编译并打包；推送 `v*` tag 时自动创建 Release（`.levipack` + 源码 zip + SHA256SUMS）。
-`ci/vendor/` 固定了构建所需的 preloader/plui SDK；`build.sh` 的本地工作区 `.tools` 布局由 `ci/prepare.sh` 在云端还原。

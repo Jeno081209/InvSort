@@ -1,0 +1,17 @@
+format = 4
+id = "github.com/Jeno081209/InvSort"
+version = "12.2.0"
+
+[info]
+name = "InvSort"
+description = "One-key inventory and container sorter for Minecraft Bedrock 1.26.66 / 1.26.70 on arm64: merges stacks on the server without dragging, works in backpack, chest and furnace screens."
+tags = ["utility", "storage"]
+logo = "https://raw.githubusercontent.com/Jeno081209/InvSort/v{{version}}/icon.png"
+
+[[variants.""]]
+side = "client"
+platform = "android-arm64"
+
+[[variants."".assets]]
+type = "mcmod"
+urls = ["https://{{id}}/releases/download/v{{version}}/InvSort_{{version}}.levipack"]

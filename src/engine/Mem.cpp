@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jeno081209
 
 #include "Mem.hpp"
+#include "GameLayout.hpp"
 
 #include <dlfcn.h>
 #include <link.h>
@@ -59,31 +60,36 @@ std::string rttiNameOf(const void *object) {
     return out;
 }
 
-int itemClassRank(const void *item, std::string_view name) {
+int itemClassRank(const void *item, std::string_view name, std::uintptr_t blockPtr) {
     std::string cls = rttiNameOf(item);
-    std::size_t i = 0;
-    while (i < cls.size() && cls[i] >= '0' && cls[i] <= '9') ++i;
-    const std::string base = cls.substr(i);
-    int rank = 5;
-    const bool startsBlock = base.size() >= 9 && base.compare(0, 5, "Block") == 0 &&
-                             base.compare(base.size() - 4, 4, "Item") == 0;
-    if (base.find("BlockItem") != std::string::npos || startsBlock) rank = 0;
-    else if (base.find("BowItem") != std::string::npos || base.find("CrossbowItem") != std::string::npos ||
-             base.find("MaceItem") != std::string::npos || base.find("SwordItem") != std::string::npos ||
-             base.find("TridentItem") != std::string::npos || base.find("ShieldItem") != std::string::npos) {
-        rank = 2;
-    } else if (base.find("ArmorItem") != std::string::npos) {
-        rank = 3;
-    } else if (base.find("FoodItem") != std::string::npos) {
-        rank = 4;
-    } else if (base.find("ToolItem") != std::string::npos || base.find("PickaxeItem") != std::string::npos ||
-               base.find("AxeItem") != std::string::npos || base.find("ShovelItem") != std::string::npos ||
-               base.find("HoeItem") != std::string::npos || base.find("ShearsItem") != std::string::npos ||
-               base.find("FishingRodItem") != std::string::npos ||
-               base.find("HatchetItem") != std::string::npos) {
-        rank = 1;
+    if (cls.empty()) {
+        // 26.70 无 RTTI：stack 的 +0x18 是 Block*，非 0 即方块物品（26.66 上走 RTTI 分支）。
+        if (blockPtr) return 0;
+    } else {
+        std::size_t i = 0;
+        while (i < cls.size() && cls[i] >= '0' && cls[i] <= '9') ++i;
+        const std::string base = cls.substr(i);
+        int rank = 5;
+        const bool startsBlock = base.size() >= 9 && base.compare(0, 5, "Block") == 0 &&
+                                 base.compare(base.size() - 4, 4, "Item") == 0;
+        if (base.find("BlockItem") != std::string::npos || startsBlock) rank = 0;
+        else if (base.find("BowItem") != std::string::npos || base.find("CrossbowItem") != std::string::npos ||
+                 base.find("MaceItem") != std::string::npos || base.find("SwordItem") != std::string::npos ||
+                 base.find("TridentItem") != std::string::npos || base.find("ShieldItem") != std::string::npos) {
+            rank = 2;
+        } else if (base.find("ArmorItem") != std::string::npos) {
+            rank = 3;
+        } else if (base.find("FoodItem") != std::string::npos) {
+            rank = 4;
+        } else if (base.find("ToolItem") != std::string::npos || base.find("PickaxeItem") != std::string::npos ||
+                   base.find("AxeItem") != std::string::npos || base.find("ShovelItem") != std::string::npos ||
+                   base.find("HoeItem") != std::string::npos || base.find("ShearsItem") != std::string::npos ||
+                   base.find("FishingRodItem") != std::string::npos ||
+                   base.find("HatchetItem") != std::string::npos) {
+            rank = 1;
+        }
+        if (rank != 5) return rank;
     }
-    if (rank != 5) return rank;
 
     std::string n(name);
     for (char &c : n) {
@@ -98,6 +104,11 @@ int itemClassRank(const void *item, std::string_view name) {
     if (ends("_sword") || ends("_spear") || n == "bow" || ends("_bow") || n == "crossbow" ||
         n == "trident" || n == "mace" || n == "shield") {
         return 2;
+    }
+    // 盔甲：26.70 无 RTTI，按名字兜底（26.66 由 RTTI ArmorItem 命中，不会走到这里）。
+    if (ends("_helmet") || ends("_chestplate") || ends("_leggings") || ends("_boots") ||
+        ends("_horse_armor") || n == "turtle_helmet" || n == "wolf_armor" || n == "elytra") {
+        return 3;
     }
     // 工具：镐→斧→锹→锄；注意 pickaxe 也含 axe，必须先判
     if (ends("_pickaxe") || ends("_axe") || ends("_shovel") || ends("_hoe") || n == "shears" ||
@@ -120,14 +131,14 @@ int itemClassRank(const void *item, std::string_view name) {
 }
 
 namespace {
-constexpr std::uintptr_t kStackNameRva = 0x107765C8;
 using StackNameFn = std::string (*)(const void *);
 
 StackNameFn stackNameFn() {
     static StackNameFn fn = []() -> StackNameFn {
         const std::uintptr_t base = moduleBase();
         if (!base) return nullptr;
-        const std::uintptr_t addr = base + kStackNameRva;
+        // 26.66 0x107765C8 / 26.70 0xFFEA0B8；两个构建的函数头逐字节一致。
+        const std::uintptr_t addr = base + layout().stackNameRva;
         const unsigned char expect[16] = {0xfd, 0x7b, 0xbe, 0xa9, 0xf4, 0x4f, 0x01, 0xa9,
                                           0xfd, 0x03, 0x00, 0x91, 0x09, 0x04, 0x40, 0xf9};
         if (!pladdr::readable(reinterpret_cast<const void *>(addr), sizeof(expect))) return nullptr;
@@ -215,6 +226,55 @@ std::uintptr_t findObjectByVtable(std::uintptr_t vtable, const char *rttiSubstr)
                 const auto addr = reinterpret_cast<std::uintptr_t>(m);
                 const std::string nm = rttiNameOf(reinterpret_cast<const void *>(addr));
                 if (nm.find(rttiSubstr) != std::string::npos) {
+                    found = addr;
+                    break;
+                }
+                cur = static_cast<const unsigned char *>(m) + 1;
+            }
+            if (found) break;
+        }
+        std::fclose(f);
+        return found;
+    };
+
+    std::uintptr_t addr = scan(true);
+    if (!addr) addr = scan(false);
+    return addr;
+}
+
+std::uintptr_t findObjectByVtableAndField(std::uintptr_t vtable, std::size_t fieldOffset,
+                                          std::uint64_t fieldValue) {
+    if (!vtable) return 0;
+    const unsigned char *pat = reinterpret_cast<const unsigned char *>(&vtable);
+
+    auto scan = [&](bool preferredOnly) -> std::uintptr_t {
+        FILE *f = std::fopen("/proc/self/maps", "r");
+        if (!f) return 0;
+        char line[512];
+        std::uintptr_t found = 0;
+        while (std::fgets(line, sizeof(line), f)) {
+            unsigned long long start = 0, end = 0;
+            char perms[8] = {};
+            char name[256] = {};
+            if (std::sscanf(line, "%llx-%llx %7s %*s %*s %*s %255[^\n]", &start, &end, perms, name) < 3) continue;
+            if (perms[0] != 'r' || perms[1] != 'w') continue;
+            if (name[0] != '\0' && name[0] != '[') continue;
+            if (preferredOnly) {
+                const bool nativeHeap = std::strstr(name, "libc_malloc") || std::strstr(name, "scudo") ||
+                                        std::strstr(name, "[heap]") || std::strstr(name, "anon:.bss");
+                if (!nativeHeap) continue;
+            }
+            const unsigned char *p = reinterpret_cast<const unsigned char *>(start);
+            const std::size_t len = static_cast<std::size_t>(end - start);
+            if (len < 8) continue;
+            const unsigned char *cur = p;
+            const unsigned char *last = p + len - 8;
+            while (cur <= last) {
+                const void *m = ::memmem(cur, static_cast<std::size_t>(last - cur) + 8, pat, 8);
+                if (!m) break;
+                const auto addr = reinterpret_cast<std::uintptr_t>(m);
+                std::uint64_t v = 0;
+                if (readU64(addr + fieldOffset, v) && untag(v) == untag(fieldValue)) {
                     found = addr;
                     break;
                 }
